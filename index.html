@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="he">
+<head>
+<meta charset="UTF-8">
+<title>Bomb Game</title>
+<style>
+body { font-family: Arial; text-align: center; background: #111; color: white; margin:0; padding:20px; }
+button,input { padding:10px; margin:5px; font-size:16px; }
+.hidden { display:none; }
+#status { margin-top:20px; font-size:18px; }
+#board,#placementBoard { display:grid; grid-template-columns:repeat(3,70px); grid-template-rows:repeat(6,70px); gap:8px; justify-content:center; margin-top:30px; position:relative; }
+#board::before,#placementBoard::before { content:""; position:absolute; height:3px; width:100%; background:white; top:50%; left:0; transform:translateY(-50%); pointer-events:none; }
+.circle { width:70px; height:70px; border-radius:50%; background:#444; display:flex; align-items:center; justify-content:center; font-size:24px; cursor:pointer; transition:0.2s; }
+.circle:hover { background:#666; }
+.confetti { position:absolute; width:10px; height:10px; top:0; z-index:9999; }
+</style>
+</head>
+<body>
+
+<h1>🎮 Bomb Game</h1>
+
+<!-- בית -->
+<div id="home">
+  <button id="createBtn">פתח משחק</button><br>
+  <input id="codeInput" placeholder="הכנס קוד משחק">
+  <button id="joinBtn">הצטרף למשחק</button>
+</div>
+
+<div id="status"></div>
+
+<!-- שמות -->
+<div id="nameScreen" class="hidden">
+  <h2>כתוב את השם שלך</h2>
+  <input id="nameInput" placeholder="השם שלך">
+  <button id="saveNameBtn">אישור</button>
+  <div id="waitText"></div>
+</div>
+
+<!-- בחירת פצצות -->
+<div id="placement" class="hidden">
+  <h2 id="placementTitle"></h2>
+  <div id="placementBoard"></div>
+  <button onclick="confirmPlacement()">אישור בחירה</button>
+  <div id="placementWait" style="margin-top:10px;"></div>
+</div>
+
+<!-- משחק -->
+<div id="game" class="hidden">
+  <div id="turnText"></div>
+  <div id="hearts"></div>
+  <div id="board"></div>
+  <div id="resultText"></div>
+  <button onclick="goHome()">חזרה הביתה</button>
+</div>
+
+<!-- Firebase -->
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/12.8.0/firebase-app.js";
+import { getDatabase, ref, set, get, update, onValue } from "https://www.gstatic.com/firebasejs/12.8.0/firebase-database.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyDbVZzj32b-M4MYHxSfs778kdAoFIHH36Q",
+  authDomain: "players-bomb-game.firebaseapp.com",
+  projectId: "players-bomb-game",
+  storageBucket: "players-bomb-game.firebasestorage.app",
+  messagingSenderId: "333406815581",
+  appId: "1:333406815581:web:999afa655a8752c2de54b4",
+  measurementId: "G-XEX1YF9D2W"
+};
+
+const app = initializeApp(firebaseConfig);
+const db = getDatabase(app);
+
+window.onload = () => {
+
+let gameCode = "";
+let playerId = "";
+let gameRef = null;
+let players = { p1:"שחקן 1", p2:"שחקן 2" };
+let hearts = { p1:3, p2:3 };
+let bombs = { p1:[], p2:[] };
+let revealed = [];
+let turn = "";
+let gameEnded = false;
+
+const $ = id => document.getElementById(id);
+
+// כפתורים
+$("createBtn").onclick = createGame;
+$("joinBtn").onclick = joinGame;
+$("saveNameBtn").onclick = saveName;
+
+// ================= פונקציות משחק =================
+function generateCode() { return Math.random().toString(36).substring(2,8).toUpperCase(); }
+
+async function createGame(){
+  gameCode = generateCode();
+  playerId = "p1";
+  gameRef = ref(db, "games/"+gameCode);
+  await set(gameRef, { players:{p1:true}, phase:"waiting" });
+  $("status").innerText = `קוד המשחק: ${gameCode}\nממתין לשחקן נוסף...`;
+  listen();
+}
+
+async function joinGame(){
+  const code = $("codeInput").value.trim().toUpperCase();
+  if(!code) return;
+  gameCode = code;
+  playerId = "p2";
+  gameRef = ref(db, "games/"+gameCode);
+  const snap = await get(gameRef);
+  if(!snap.exists()) return alert("קוד לא קיים");
+  await update(gameRef,{ "players/p2":true, phase:"names" });
+  listen();
+}
+
+function listen(){
+  onValue(gameRef, snap=>{
+    const data = snap.val();
+    if(!data) return;
+    if(data.phase==="waiting") $("status").innerText = `קוד המשחק: ${gameCode}\nממתין לשחקן נוסף...`;
+    if(data.phase==="names") showNameScreen(data);
+    if(data.phase==="placement") renderPlacement(data);
+    if(data.phase==="battle") startBattle(data);
+  });
+}
+
+// ================= שמירת שם =================
+function showNameScreen(data){
+  $("home").classList.add("hidden");
+  $("status").classList.add("hidden");
+  $("nameScreen").classList.remove("hidden");
+  const names = data.names||{};
+  if(names[playerId]) $("waitText").innerText = "ממתין לשחקן השני...";
+}
+
+async function saveName(){
+  const name = $("nameInput").value.trim();
+  if(!name) return;
+  await update(gameRef,{[`names/${playerId}`]:name});
+  const snap = await get(gameRef);
+  const data = snap.val();
+  if(data.names?.p1 && data.names?.p2){
+    await update(gameRef,{phase:"placement", turn:"p1"});
+  } else $("waitText").innerText="ממתין לשחקן השני...";
+}
+
+// ================= בחירת פצצות =================
+function renderPlacement(data){
+  $("nameScreen").classList.add("hidden");
+  $("placement").classList.remove("hidden");
+  $("placementTitle").innerText = `${data.names[playerId]} - בחר 3 פצצות בצד שלך`;
+
+  const board = $("placementBoard");
+  board.innerHTML="";
+  for(let i=0;i<18;i++){
+    const c=document.createElement('div');
+    c.className='circle';
+    const isTopHalf = i<9;
+    const mySide = (playerId==="p1" && !isTopHalf) || (playerId==="p2" && isTopHalf);
+    if(mySide){
+      c.onclick=()=>toggleBomb(i,c);
+      if(bombs[playerId].includes(i)) c.innerText='❌';
+    } else c.classList.add('hidden');
+    board.appendChild(c);
+  }
+
+  $("placementWait").innerText = bombs[playerId].length===3?"ממתין לשחקן השני...":"";
+}
+
+function toggleBomb(i,el){
+  const arr = bombs[playerId];
+  if(arr.includes(i)){
+    arr.splice(arr.indexOf(i),1); el.innerText='';
+  } else if(arr.length<3){ arr.push(i); el.innerText='❌'; }
+  sendUpdate();
+}
+
+async function confirmPlacement(){
+  if(bombs[playerId].length!==3){ alert('צריך לבחור בדיוק 3 פצצות'); return; }
+  await update(gameRef,{ bombs });
+  $("placementWait").innerText="ממתין לשחקן השני...";
+  const snap = await get(gameRef);
+  const data = snap.val();
+  if(data.bombs.p1 && data.bombs.p2){ // אם שניהם סיימו
+    await update(gameRef,{phase:"battle", turn:"p1"});
+  }
+}
+
+// ================= קרב =================
+function startBattle(){
+  $("placement").classList.add("hidden");
+  $("game").classList.remove("hidden");
+  renderBattle();
+}
+
+function renderBattle(){
+  const enemy = playerId==="p1"?"p2":"p1";
+  $("turnText").innerText = turn===playerId ? 'התור שלך' : `התור של ${players[enemy]}`;
+  $("hearts").innerText = `❤️ אתה: ${hearts[playerId]} | ❤️ יריב: ${hearts[enemy]}`;
+  const board = $("board"); board.innerHTML="";
+  for(let i=0;i<18;i++){
+    const c=document.createElement('div'); c.className='circle';
+    const isTopHalf = i<9;
+    const enemySide = (playerId==="p1" && isTopHalf)||(playerId==="p2" && !isTopHalf);
+    if(revealed.includes(i)){
+      if(bombs["p1"].includes(i)||bombs["p2"].includes(i)){ c.innerText='💥'; } else { c.innerText='✔'; }
+    } else if(turn===playerId && enemySide && !gameEnded){ c.onclick=()=>attack(i); }
+    else c.classList.add('hidden');
+    board.appendChild(c);
+  }
+}
+
+async function attack(i){
+  if(revealed.includes(i) || turn!==playerId || gameEnded) return;
+  const enemy = playerId==="p1"?"p2":"p1";
+  revealed.push(i);
+  if(bombs[enemy].includes(i)) hearts[playerId]--;
+  if(hearts[playerId]<=0){ gameEnded=true; $("resultText").innerText="הפסדת 😢"; }
+  turn=enemy;
+  await update(gameRef,{ bombs, hearts, revealed, turn, gameEnded });
+  renderBattle();
+}
+
+// ================= חזרה הביתה =================
+function goHome(){ location.reload(); }
+
+// ================= סנכרון כל הזמן =================
+onValue(ref(db, "games/"+gameCode), snap=>{
+  const data = snap.val();
+  if(!data) return;
+  if(data.bombs) bombs = data.bombs;
+  if(data.hearts) hearts = data.hearts;
+  if(data.revealed) revealed = data.revealed;
+  if(data.turn) turn = data.turn;
+  if(data.gameEnded) gameEnded = data.gameEnded;
+  if(!$("board").classList.contains('hidden')) renderBattle();
+  if(!$("placement").classList.contains('hidden')) renderPlacement(data);
+});
+
+};
+</script>
